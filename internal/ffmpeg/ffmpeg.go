@@ -137,7 +137,6 @@ func (f *DefaultFFmpeg) Remux(ctx context.Context, input, output string, opts *R
 
 	// 创建命令
 	cmd := exec.CommandContext(ctx, f.config.FFmpegPath, args...)
-	hideWindow(cmd)
 
 	// 捕获 stderr 输出（FFmpeg 的主要输出都在 stderr）
 	var stderr bytes.Buffer
@@ -165,7 +164,6 @@ func (f *DefaultFFmpeg) Probe(ctx context.Context, path string) (*MediaInfo, err
 	}
 
 	cmd := exec.CommandContext(ctx, f.config.FFprobePath, args...)
-	hideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -244,7 +242,6 @@ func (f *DefaultFFmpeg) HasVideoStream(ctx context.Context, path string) (bool, 
 	}
 
 	cmd := exec.CommandContext(ctx, f.config.FFprobePath, args...)
-	hideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -289,7 +286,6 @@ func (f *DefaultFFmpeg) HasVideoStream(ctx context.Context, path string) (bool, 
 // Version 获取 FFmpeg 版本信息
 func (f *DefaultFFmpeg) Version(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, f.config.FFmpegPath, "-version")
-	hideWindow(cmd)
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get ffmpeg version: %w", err)
@@ -305,7 +301,6 @@ func (f *DefaultFFmpeg) Version(ctx context.Context) (string, error) {
 // FFprobeVersion 获取 ffprobe 版本信息
 func (f *DefaultFFmpeg) FFprobeVersion(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, f.config.FFprobePath, "-version")
-	hideWindow(cmd)
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get ffprobe version: %w", err)

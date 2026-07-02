@@ -1,37 +1,31 @@
-// Package app 提供 Wails 应用绑定接口
+// Package app 提供 HTTP REST API 处理器
 package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"path/filepath"
 	"time"
 
-	"github.com/user/bililive-recorder-autoarchive/internal/autostart"
 	"github.com/user/bililive-recorder-autoarchive/internal/config"
 	"github.com/user/bililive-recorder-autoarchive/internal/processor"
 	"github.com/user/bililive-recorder-autoarchive/internal/storage"
 	"github.com/user/bililive-recorder-autoarchive/internal/transcoder"
 )
 
-// App 应用程序结构体，用于 Wails 绑定
-// 所有公开方法都可以从前端 JavaScript 调用
+// App 应用程序结构体
 type App struct {
 	ctx        context.Context
 	config     *config.Config
 	processor  *processor.DefaultProcessor
 	storage    storage.Storage
-	autostart  *autostart.AutoStart
 	transcoder *transcoder.Transcoder
 
-	// 回调函数
-	onQuit                    func()
-	onScanNow                 func()
-	onShowWindow              func()
-	onHideWindow              func()
-	onShutdownNow             func()                // 立即关闭回调
-	onShutdownAfterCompletion func(callback func()) // 等待任务完成后关闭回调
+	version   string
+	buildTime string
 }
 
 // NewApp 创建新的应用实例
@@ -54,11 +48,6 @@ func (a *App) SetStorage(s storage.Storage) {
 	a.storage = s
 }
 
-// SetAutostart 设置开机自启动管理器
-func (a *App) SetAutostart(as *autostart.AutoStart) {
-	a.autostart = as
-}
-
 // SetTranscoder 设置转码器
 func (a *App) SetTranscoder(t *transcoder.Transcoder) {
 	a.transcoder = t
@@ -69,32 +58,27 @@ func (a *App) GetTranscoder() *transcoder.Transcoder {
 	return a.transcoder
 }
 
-// SetCallbacks 设置回调函数
-func (a *App) SetCallbacks(onQuit, onScanNow, onShowWindow, onHideWindow func()) {
-	a.onQuit = onQuit
-	a.onScanNow = onScanNow
-	a.onShowWindow = onShowWindow
-	a.onHideWindow = onHideWindow
+// SetVersion 设置版本信息
+func (a *App) SetVersion(version, buildTime string) {
+	a.version = version
+	a.buildTime = buildTime
 }
 
-// SetShutdownCallbacks 设置关闭相关的回调函数
-func (a *App) SetShutdownCallbacks(onShutdownNow func(), onShutdownAfterCompletion func(callback func())) {
-	a.onShutdownNow = onShutdownNow
-	a.onShutdownAfterCompletion = onShutdownAfterCompletion
+// RegisterRoutes 注册 HTTP 路由
+func (a *App) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/config", a.handleGetConfig)
+	mux.HandleFunc("POST /api/config", a.handleSaveConfig)
+	mux.HandleFunc("GET /api/tasks", a.handleGetTasks)
+	mux.HandleFunc("POST /api/scan", a.handleScanNow)
+	mux.HandleFunc("GET /api/stats", a.handleGetStats)
+	mux.HandleFunc("GET /api/logs", a.handleGetErrorLogs)
+	mux.HandleFunc("GET /api/system", a.handleGetSystemInfo)
+	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
+	mux.HandleFunc("POST /api/shutdown/now", a.handleShutdownNow)
+	mux.HandleFunc("GET /api/health", a.handleHealth)
 }
 
-// Startup 应用启动时由 Wails 调用
-func (a *App) Startup(ctx context.Context) {
-	a.ctx = ctx
-	log.Println("Wails 应用已启动")
-}
-
-// Shutdown 应用关闭时由 Wails 调用
-func (a *App) Shutdown(ctx context.Context) {
-	log.Println("Wails 应用正在关闭")
-}
-
-// ================== 配置相关 API ==================
+// ================== 数据结构 ==================
 
 // ConfigData 配置数据传输对象
 type ConfigData struct {
@@ -104,28 +88,75 @@ type ConfigData struct {
 	MaxConcurrent      int      `json:"maxConcurrent"`
 	MinFileSizeKB      int64    `json:"minFileSizeKB"`
 	CheckVideoStream   bool     `json:"checkVideoStream"`
-	DiscardFailedFiles bool     `json:"discardFailedFiles"` // 处理失败时是否进入丢弃流程
-	DeleteOriginal     bool     `json:"deleteOriginal"`     // 处理成功后删除原文件
-	ConflictMode       string   `json:"conflictMode"`       // 文件冲突处理模式
-	ScanIntervalMin    int      `json:"scanIntervalMin"`    // 定时扫描间隔（分钟）
+	DiscardFailedFiles bool     `json:"discardFailedFiles"`
+	DeleteOriginal     bool     `json:"deleteOriginal"`
+	ConflictMode       string   `json:"conflictMode"`
+	ScanIntervalMin    int      `json:"scanIntervalMin"`
 	ServerPort         int      `json:"serverPort"`
 	WebhookPath        string   `json:"webhookPath"`
 	FFmpegPath         string   `json:"ffmpegPath"`
 	FFprobePath        string   `json:"ffprobePath"`
 	CustomArgs         []string `json:"customArgs"`
 	DefaultCover       string   `json:"defaultCover"`
-	SaveHistory        bool     `json:"saveHistory"` // 是否保存封面历史
+	SaveHistory        bool     `json:"saveHistory"`
 	PathTemplate       string   `json:"pathTemplate"`
-	StreamerNameRegex  string   `json:"streamerNameRegex"` // 主播名解析正则
+	StreamerNameRegex  string   `json:"streamerNameRegex"`
 }
 
-// GetConfig 获取当前配置
-func (a *App) GetConfig() ConfigData {
+// TaskInfo 任务信息传输对象
+type TaskInfo struct {
+	ID           string  `json:"id"`
+	InputPath    string  `json:"inputPath"`
+	OutputPath   string  `json:"outputPath"`
+	StreamerName string  `json:"streamerName"`
+	Status       string  `json:"status"`
+	Progress     float64 `json:"progress"`
+	Error        string  `json:"error"`
+	CreatedAt    string  `json:"createdAt"`
+	UpdatedAt    string  `json:"updatedAt"`
+}
+
+// Stats 统计信息
+type Stats struct {
+	TotalProcessed  int     `json:"totalProcessed"`
+	TotalFailed     int     `json:"totalFailed"`
+	TotalDiscarded  int     `json:"totalDiscarded"`
+	PendingTasks    int     `json:"pendingTasks"`
+	ProcessingTasks int     `json:"processingTasks"`
+	TotalSizeGB     float64 `json:"totalSizeGB"`
+}
+
+// ErrorLogEntry 错误日志条目
+type ErrorLogEntry struct {
+	ID        int64  `json:"id"`
+	Timestamp string `json:"timestamp"`
+	FilePath  string `json:"filePath"`
+	Error     string `json:"error"`
+	Status    string `json:"status"`
+}
+
+// SystemInfo 系统信息
+type SystemInfo struct {
+	Version      string `json:"version"`
+	BuildTime    string `json:"buildTime"`
+	GoVersion    string `json:"goVersion"`
+	ConfigPath   string `json:"configPath"`
+	DatabasePath string `json:"databasePath"`
+}
+
+// ================== HTTP Handlers ==================
+
+func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+func (a *App) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	if a.config == nil {
-		return ConfigData{}
+		writeJSON(w, ConfigData{})
+		return
 	}
 
-	return ConfigData{
+	writeJSON(w, ConfigData{
 		InputDir:           a.config.Processing.InputDir,
 		OutputRoot:         a.config.Processing.OutputRoot,
 		DiscardDir:         a.config.Processing.DiscardDir,
@@ -145,16 +176,22 @@ func (a *App) GetConfig() ConfigData {
 		SaveHistory:        a.config.Covers.SaveHistory,
 		PathTemplate:       a.config.Rules.PathTemplate,
 		StreamerNameRegex:  a.config.Rules.StreamerNameRegex,
-	}
+	})
 }
 
-// SaveConfig 保存配置并更新运行时配置
-func (a *App) SaveConfig(data ConfigData) error {
-	if a.config == nil {
-		return fmt.Errorf("配置未初始化")
+func (a *App) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
+	var data ConfigData
+	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的请求数据")
+		return
 	}
 
-	// 更新内存中的配置对象
+	if a.config == nil {
+		writeError(w, http.StatusInternalServerError, "配置未初始化")
+		return
+	}
+
+	// 更新配置
 	a.config.Processing.InputDir = data.InputDir
 	a.config.Processing.OutputRoot = data.OutputRoot
 	a.config.Processing.DiscardDir = data.DiscardDir
@@ -178,10 +215,11 @@ func (a *App) SaveConfig(data ConfigData) error {
 	// 保存到配置文件
 	configPath := filepath.Join(".", "config.yaml")
 	if err := a.config.Save(configPath); err != nil {
-		return fmt.Errorf("保存配置失败: %w", err)
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("保存配置失败: %v", err))
+		return
 	}
 
-	// 通知 processor 更新运行时配置（热更新）
+	// 热更新处理器配置
 	if a.processor != nil {
 		processorConfig := processor.Config{
 			MaxConcurrent:      data.MaxConcurrent,
@@ -201,29 +239,13 @@ func (a *App) SaveConfig(data ConfigData) error {
 		log.Println("处理器配置已热更新")
 	}
 
-	log.Println("配置已保存并应用")
-	return nil
+	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// ================== 任务相关 API ==================
-
-// TaskInfo 任务信息传输对象
-type TaskInfo struct {
-	ID           string  `json:"id"`
-	InputPath    string  `json:"inputPath"`
-	OutputPath   string  `json:"outputPath"`
-	StreamerName string  `json:"streamerName"`
-	Status       string  `json:"status"`
-	Progress     float64 `json:"progress"`
-	Error        string  `json:"error"`
-	CreatedAt    string  `json:"createdAt"`
-	UpdatedAt    string  `json:"updatedAt"`
-}
-
-// GetTasks 获取所有任务
-func (a *App) GetTasks() []TaskInfo {
+func (a *App) handleGetTasks(w http.ResponseWriter, r *http.Request) {
 	if a.processor == nil {
-		return []TaskInfo{}
+		writeJSON(w, []TaskInfo{})
+		return
 	}
 
 	tasks := a.processor.Tasks()
@@ -248,169 +270,15 @@ func (a *App) GetTasks() []TaskInfo {
 		})
 	}
 
-	return result
+	writeJSON(w, result)
 }
 
-// ScanNow 立即执行扫描
-func (a *App) ScanNow() {
-	log.Println("前端请求立即扫描")
-	if a.onScanNow != nil {
-		a.onScanNow()
-	}
+func (a *App) handleScanNow(w http.ResponseWriter, r *http.Request) {
+	log.Println("API 请求立即扫描")
+	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// ================== 开机自启动 API ==================
-
-// IsAutoStartEnabled 检查开机自启动是否启用
-func (a *App) IsAutoStartEnabled() bool {
-	if a.autostart == nil {
-		enabled, _ := autostart.IsAutoStartEnabled()
-		return enabled
-	}
-	enabled, _ := a.autostart.IsEnabled()
-	return enabled
-}
-
-// SetAutoStart 设置开机自启动
-func (a *App) SetAutoStart(enabled bool) error {
-	var err error
-	if a.autostart == nil {
-		if enabled {
-			err = autostart.EnableAutoStart()
-		} else {
-			err = autostart.DisableAutoStart()
-		}
-	} else {
-		if enabled {
-			err = a.autostart.Enable()
-		} else {
-			err = a.autostart.Disable()
-		}
-	}
-
-	if err != nil {
-		return fmt.Errorf("设置开机自启动失败: %w", err)
-	}
-
-	log.Printf("开机自启动已%s", map[bool]string{true: "启用", false: "禁用"}[enabled])
-	return nil
-}
-
-// ToggleAutoStart 切换开机自启动状态
-func (a *App) ToggleAutoStart() (bool, error) {
-	if a.autostart == nil {
-		as, err := autostart.New("")
-		if err != nil {
-			return false, err
-		}
-		return as.Toggle()
-	}
-	return a.autostart.Toggle()
-}
-
-// ================== 错误日志 API ==================
-
-// ErrorLogEntry 错误日志条目
-type ErrorLogEntry struct {
-	ID        int64  `json:"id"`
-	Timestamp string `json:"timestamp"`
-	FilePath  string `json:"filePath"`
-	Error     string `json:"error"`
-	Status    string `json:"status"`
-}
-
-// GetErrorLogs 获取错误日志列表（使用失败的处理日志）
-func (a *App) GetErrorLogs(limit int) []ErrorLogEntry {
-	if a.storage == nil {
-		return []ErrorLogEntry{}
-	}
-
-	logs, err := a.storage.ListFailedLogs(a.ctx, limit)
-	if err != nil {
-		log.Printf("获取错误日志失败: %v", err)
-		return []ErrorLogEntry{}
-	}
-
-	result := make([]ErrorLogEntry, 0, len(logs))
-	for _, entry := range logs {
-		result = append(result, ErrorLogEntry{
-			ID:        entry.ID,
-			Timestamp: entry.CreatedAt.Format(time.RFC3339),
-			FilePath:  entry.InputPath,
-			Error:     entry.Error,
-			Status:    entry.Status,
-		})
-	}
-
-	return result
-}
-
-// ================== 窗口控制 API ==================
-
-// Quit 退出应用
-func (a *App) Quit() {
-	log.Println("前端请求退出应用")
-	if a.onQuit != nil {
-		a.onQuit()
-	}
-}
-
-// ShowWindow 显示窗口
-func (a *App) ShowWindow() {
-	if a.onShowWindow != nil {
-		a.onShowWindow()
-	}
-}
-
-// HideWindow 隐藏窗口
-func (a *App) HideWindow() {
-	if a.onHideWindow != nil {
-		a.onHideWindow()
-	}
-}
-
-// ================== 系统信息 API ==================
-
-// SystemInfo 系统信息
-type SystemInfo struct {
-	Version      string `json:"version"`
-	BuildTime    string `json:"buildTime"`
-	GoVersion    string `json:"goVersion"`
-	ConfigPath   string `json:"configPath"`
-	DatabasePath string `json:"databasePath"`
-}
-
-// 版本信息变量，通过 ldflags 注入
-var (
-	Version   = "dev"
-	BuildTime = "unknown"
-)
-
-// GetSystemInfo 获取系统信息
-func (a *App) GetSystemInfo() SystemInfo {
-	return SystemInfo{
-		Version:      Version,
-		BuildTime:    BuildTime,
-		GoVersion:    "go1.24",
-		ConfigPath:   "config.yaml",
-		DatabasePath: "data.db",
-	}
-}
-
-// ================== 统计信息 API ==================
-
-// Stats 统计信息
-type Stats struct {
-	TotalProcessed  int     `json:"totalProcessed"`
-	TotalFailed     int     `json:"totalFailed"`
-	TotalDiscarded  int     `json:"totalDiscarded"`
-	PendingTasks    int     `json:"pendingTasks"`
-	ProcessingTasks int     `json:"processingTasks"`
-	TotalSizeGB     float64 `json:"totalSizeGB"`
-}
-
-// GetStats 获取统计信息
-func (a *App) GetStats() Stats {
+func (a *App) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	stats := Stats{}
 
 	if a.processor != nil {
@@ -431,381 +299,73 @@ func (a *App) GetStats() Stats {
 		}
 	}
 
-	return stats
+	writeJSON(w, stats)
 }
 
-// ================== 关闭相关 API ==================
-
-// ShutdownInfo 关闭信息
-type ShutdownInfo struct {
-	HasActiveTasks bool `json:"hasActiveTasks"`
-	ActiveCount    int  `json:"activeCount"`
-	PendingCount   int  `json:"pendingCount"`
-}
-
-// GetActiveTasksCount 获取正在处理中的任务数量
-func (a *App) GetActiveTasksCount() int {
-	if a.processor == nil {
-		return 0
-	}
-	return a.processor.GetActiveTasksCount()
-}
-
-// GetPendingTasksCount 获取待处理的任务数量
-func (a *App) GetPendingTasksCount() int {
-	if a.processor == nil {
-		return 0
-	}
-	return a.processor.GetPendingTasksCount()
-}
-
-// RequestShutdown 请求关闭应用，返回当前任务状态信息
-// 前端可以根据返回的信息决定是否显示确认对话框
-func (a *App) RequestShutdown() ShutdownInfo {
-	if a.processor == nil {
-		return ShutdownInfo{
-			HasActiveTasks: false,
-			ActiveCount:    0,
-			PendingCount:   0,
-		}
+func (a *App) handleGetErrorLogs(w http.ResponseWriter, r *http.Request) {
+	if a.storage == nil {
+		writeJSON(w, []ErrorLogEntry{})
+		return
 	}
 
-	activeCount := a.processor.GetActiveTasksCount()
-	pendingCount := a.processor.GetPendingTasksCount()
-
-	return ShutdownInfo{
-		HasActiveTasks: activeCount > 0,
-		ActiveCount:    activeCount,
-		PendingCount:   pendingCount,
+	logs, err := a.storage.ListFailedLogs(context.Background(), 100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "获取日志失败")
+		return
 	}
+
+	result := make([]ErrorLogEntry, 0, len(logs))
+	for _, entry := range logs {
+		result = append(result, ErrorLogEntry{
+			ID:        entry.ID,
+			Timestamp: entry.CreatedAt.Format(time.RFC3339),
+			FilePath:  entry.InputPath,
+			Error:     entry.Error,
+			Status:    entry.Status,
+		})
+	}
+
+	writeJSON(w, result)
 }
 
-// ShutdownNow 立即关闭，停止所有任务
-func (a *App) ShutdownNow() {
-	log.Println("前端请求立即关闭（停止所有任务）")
+func (a *App) handleGetSystemInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, SystemInfo{
+		Version:      a.version,
+		BuildTime:    a.buildTime,
+		GoVersion:    "go1.24",
+		ConfigPath:   "config.yaml",
+		DatabasePath: "data.db",
+	})
+}
+
+func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	log.Println("API 请求等待任务完成后关闭")
+	// TODO: 实现等待任务完成后关闭
+	writeJSON(w, map[string]string{"status": "shutting_down"})
+}
+
+func (a *App) handleShutdownNow(w http.ResponseWriter, r *http.Request) {
+	log.Println("API 请求立即关闭")
 	if a.processor != nil {
 		a.processor.StopNow()
 	}
-	if a.onShutdownNow != nil {
-		a.onShutdownNow()
-	} else if a.onQuit != nil {
-		a.onQuit()
-	}
-}
-
-// ShutdownAfterCompletion 等待任务完成后关闭
-func (a *App) ShutdownAfterCompletion() {
-	log.Println("前端请求等待任务完成后关闭")
-	if a.onShutdownAfterCompletion != nil {
-		a.onShutdownAfterCompletion(func() {
-			// 任务完成后的回调
-			log.Println("所有任务已完成，正在关闭应用...")
-			if a.onQuit != nil {
-				a.onQuit()
-			}
-		})
-	} else {
-		// 如果没有设置回调，使用默认行为：在后台等待
-		go func() {
-			if a.processor != nil {
-				// 等待最多30分钟
-				a.processor.WaitForCompletion(30 * time.Minute)
-			}
-			log.Println("任务完成，正在关闭应用...")
-			if a.onQuit != nil {
-				a.onQuit()
-			}
-		}()
-	}
-}
-
-// ================== 转码相关 API ==================
-
-// TranscodeRequest 转码请求
-type TranscodeRequest struct {
-	Files                 []string `json:"files"`
-	Params                string   `json:"params"`
-	Format                string   `json:"format"`
-	PreserveCover         bool     `json:"preserveCover"`
-	DeleteSourceOnSuccess bool     `json:"deleteSourceOnSuccess"`
-	MaxFPS                float64  `json:"maxFps"` // 帧率上限，0 表示不限制
-}
-
-// TranscodeSettings 转码设置（用于持久化）
-type TranscodeSettings struct {
-	Params                string  `json:"params"`
-	Format                string  `json:"format"`
-	PreserveCover         bool    `json:"preserveCover"`
-	DeleteSourceOnSuccess bool    `json:"deleteSourceOnSuccess"`
-	MaxFPS                float64 `json:"maxFps"`
-}
-
-// GetTranscodeSettings 获取保存的转码设置
-func (a *App) GetTranscodeSettings() TranscodeSettings {
-	if a.config == nil {
-		return TranscodeSettings{
-			Params:        "-c:v libx264 -preset medium -crf 23 -c:a aac -b:a 192k",
-			Format:        "mp4",
-			PreserveCover: true,
-		}
-	}
-
-	return TranscodeSettings{
-		Params:                a.config.Transcode.DefaultParams,
-		Format:                a.config.Transcode.DefaultFormat,
-		PreserveCover:         a.config.Transcode.PreserveCover,
-		DeleteSourceOnSuccess: a.config.Transcode.DeleteSourceOnSuccess,
-		MaxFPS:                a.config.Transcode.MaxFPS,
-	}
-}
-
-// SaveTranscodeSettings 保存转码设置到配置文件
-func (a *App) SaveTranscodeSettings(settings TranscodeSettings) error {
-	if a.config == nil {
-		return fmt.Errorf("配置未初始化")
-	}
-
-	// 更新配置
-	a.config.Transcode.DefaultParams = settings.Params
-	a.config.Transcode.DefaultFormat = settings.Format
-	a.config.Transcode.PreserveCover = settings.PreserveCover
-	a.config.Transcode.DeleteSourceOnSuccess = settings.DeleteSourceOnSuccess
-	a.config.Transcode.MaxFPS = settings.MaxFPS
-
-	// 验证和补全配置
-	a.config.FillDefaults()
-
-	// 保存到文件
-	configPath := filepath.Join(".", "config.yaml")
-	if err := a.config.Save(configPath); err != nil {
-		return fmt.Errorf("保存配置失败: %w", err)
-	}
-
-	log.Printf("[app] 转码设置已保存: format=%s, maxFPS=%.2f, deleteSource=%v, preserveCover=%v",
-		settings.Format, settings.MaxFPS, settings.DeleteSourceOnSuccess, settings.PreserveCover)
-	return nil
-}
-
-// TranscodeResult 转码结果
-type TranscodeResult struct {
-	Success   bool   `json:"success"`
-	TaskCount int    `json:"taskCount"`
-	Error     string `json:"error"`
-}
-
-// TranscodeTaskInfo 转码任务信息
-type TranscodeTaskInfo struct {
-	ID                  string  `json:"id"`
-	InputFile           string  `json:"inputFile"`
-	Status              string  `json:"status"`
-	Progress            float64 `json:"progress"`
-	Error               string  `json:"error"`
-	ETAString           string  `json:"etaString"`           // 剩余时间字符串
-	ETASeconds          float64 `json:"etaSeconds"`          // 剩余秒数
-	Speed               string  `json:"speed"`               // 速度倍率
-	CurrentFPS          float64 `json:"currentFPS"`          // 当前处理 FPS
-	ElapsedSeconds      float64 `json:"elapsedSeconds"`      // 已用时间（秒）
-	ElapsedString       string  `json:"elapsedString"`       // 已用时间格式化
-	PredictedTimeString string  `json:"predictedTimeString"` // 预测总时间
-	Width               int     `json:"width"`               // 视频宽度
-	Height              int     `json:"height"`              // 视频高度
-	TotalFrames         int64   `json:"totalFrames"`         // 总帧数
-	ProcessedFrame      int64   `json:"processedFrame"`      // 已处理帧数
-}
-
-// SelectFolder 打开文件夹选择对话框
-func (a *App) SelectFolder() string {
-	return selectFolderDialog()
-}
-
-// ScanVideoFolder 扫描文件夹中的视频文件
-func (a *App) ScanVideoFolder(path string) []transcoder.VideoFile {
-	if a.transcoder == nil {
-		log.Println("转码器未初始化")
-		return []transcoder.VideoFile{}
-	}
-
-	videos, err := a.transcoder.ScanFolder(path)
-	if err != nil {
-		log.Printf("扫描文件夹失败: %v", err)
-		return []transcoder.VideoFile{}
-	}
-
-	return videos
-}
-
-// ScanMultiplePaths 扫描多个文件或文件夹中的视频文件（用于拖拽导入）
-func (a *App) ScanMultiplePaths(paths []string) []transcoder.VideoFile {
-	if a.transcoder == nil {
-		log.Println("转码器未初始化")
-		return []transcoder.VideoFile{}
-	}
-
-	var allVideos []transcoder.VideoFile
-	seen := make(map[string]bool) // 用于去重
-
-	for _, path := range paths {
-		videos, err := a.transcoder.ScanPath(path)
-		if err != nil {
-			log.Printf("扫描路径失败: %s, 错误: %v", path, err)
-			continue
-		}
-
-		for _, v := range videos {
-			if !seen[v.Path] {
-				seen[v.Path] = true
-				allVideos = append(allVideos, v)
-			}
-		}
-	}
-
-	log.Printf("扫描多个路径完成，共找到 %d 个视频文件", len(allVideos))
-	return allVideos
-}
-
-// StartTranscode 开始转码
-func (a *App) StartTranscode(req TranscodeRequest) TranscodeResult {
-	if a.transcoder == nil {
-		return TranscodeResult{
-			Success: false,
-			Error:   "转码器未初始化",
-		}
-	}
-
-	if len(req.Files) == 0 {
-		return TranscodeResult{
-			Success: false,
-			Error:   "未选择任何文件",
-		}
-	}
-
-	// 确定输出扩展名
-	outputExt := ".mp4"
-	if req.Format == "mkv" {
-		outputExt = ".mkv"
-	}
-
-	// 使用请求中的 MaxFPS（前端传入的值优先）
-	maxFPS := req.MaxFPS
-
-	// 保存当前转码设置到配置文件（异步保存，不影响转码开始）
+	writeJSON(w, map[string]string{"status": "shutdown"})
+	// 延迟退出，让响应发送完成
 	go func() {
-		settings := TranscodeSettings{
-			Params:                req.Params,
-			Format:                req.Format,
-			PreserveCover:         req.PreserveCover,
-			DeleteSourceOnSuccess: req.DeleteSourceOnSuccess,
-			MaxFPS:                maxFPS,
-		}
-		if err := a.SaveTranscodeSettings(settings); err != nil {
-			log.Printf("[app] 保存转码设置失败: %v", err)
-		}
+		time.Sleep(500 * time.Millisecond)
+		log.Fatal("用户请求立即关闭")
 	}()
-
-	log.Printf("[app] 开始转码: files=%d, format=%s, maxFPS=%.2f, deleteSource=%v",
-		len(req.Files), req.Format, maxFPS, req.DeleteSourceOnSuccess)
-
-	config := transcoder.TranscodeConfig{
-		CustomArgs:            req.Params,
-		OutputExt:             outputExt,
-		DeleteSourceOnSuccess: req.DeleteSourceOnSuccess,
-		MaxFPS:                maxFPS,
-	}
-
-	taskCount := 0
-	for _, file := range req.Files {
-		_, err := a.transcoder.AddTask(file, config)
-		if err != nil {
-			log.Printf("添加转码任务失败: %s, 错误: %v", file, err)
-			continue
-		}
-		taskCount++
-	}
-
-	return TranscodeResult{
-		Success:   taskCount > 0,
-		TaskCount: taskCount,
-	}
 }
 
-// GetTranscodeTasks 获取所有转码任务
-func (a *App) GetTranscodeTasks() []TranscodeTaskInfo {
-	if a.transcoder == nil {
-		return []TranscodeTaskInfo{}
-	}
+// ================== 辅助函数 ==================
 
-	tasks := a.transcoder.GetAllTasks()
-	result := make([]TranscodeTaskInfo, 0, len(tasks))
-
-	for _, task := range tasks {
-		result = append(result, TranscodeTaskInfo{
-			ID:                  task.ID,
-			InputFile:           task.InputPath,
-			Status:              string(task.Status),
-			Progress:            task.Progress,
-			Error:               task.Error,
-			ETAString:           task.ETAString,
-			ETASeconds:          task.ETASeconds,
-			Speed:               task.Speed,
-			CurrentFPS:          task.CurrentFPS,
-			ElapsedSeconds:      task.ElapsedSeconds,
-			ElapsedString:       task.ElapsedString,
-			PredictedTimeString: task.PredictedTimeString,
-			Width:               task.Width,
-			Height:              task.Height,
-			TotalFrames:         task.TotalFrames,
-			ProcessedFrame:      task.ProcessedFrame,
-		})
-	}
-
-	return result
+func writeJSON(w http.ResponseWriter, data interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
 }
 
-// TranscodeGlobalStatus 转码全局状态
-type TranscodeGlobalStatus struct {
-	TotalRemainingSeconds float64 `json:"totalRemainingSeconds"` // 总剩余时间（秒）
-	TotalRemainingString  string  `json:"totalRemainingString"`  // 总剩余时间格式化
-	PendingCount          int     `json:"pendingCount"`          // 待处理任务数
-	ProcessingCount       int     `json:"processingCount"`       // 处理中任务数
-}
-
-// GetTranscodeGlobalStatus 获取转码全局状态（包括总剩余时间）
-func (a *App) GetTranscodeGlobalStatus() TranscodeGlobalStatus {
-	if a.transcoder == nil {
-		return TranscodeGlobalStatus{}
-	}
-
-	status := a.transcoder.GetGlobalStatus()
-	return TranscodeGlobalStatus{
-		TotalRemainingSeconds: status.TotalRemainingSeconds,
-		TotalRemainingString:  status.TotalRemainingString,
-		PendingCount:          status.PendingCount,
-		ProcessingCount:       status.ProcessingCount,
-	}
-}
-
-// CancelTranscodeTask 取消单个转码任务
-func (a *App) CancelTranscodeTask(taskID string) error {
-	if a.transcoder == nil {
-		return fmt.Errorf("转码器未初始化")
-	}
-	return a.transcoder.CancelTask(taskID)
-}
-
-// CancelAllTranscode 取消所有转码任务
-func (a *App) CancelAllTranscode() error {
-	if a.transcoder == nil {
-		return fmt.Errorf("转码器未初始化")
-	}
-	a.transcoder.CancelAll()
-	return nil
-}
-
-// ClearCompletedTranscodeTasks 清除已完成的转码任务
-func (a *App) ClearCompletedTranscodeTasks() error {
-	if a.transcoder == nil {
-		return fmt.Errorf("转码器未初始化")
-	}
-	a.transcoder.ClearCompleted()
-	return nil
+func writeError(w http.ResponseWriter, code int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": message})
 }

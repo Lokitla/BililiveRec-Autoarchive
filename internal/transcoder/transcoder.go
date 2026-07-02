@@ -14,12 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -294,16 +292,6 @@ type ffprobeFormat struct {
 	BitRate  string `json:"bit_rate"`
 }
 
-// hideWindow 在 Windows 上隐藏命令行窗口
-func hideWindow(cmd *exec.Cmd) {
-	if runtime.GOOS == "windows" {
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow:    true,
-			CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-		}
-	}
-}
-
 // formatDuration 格式化时长为 HH:MM:SS
 func formatDuration(seconds float64) string {
 	if seconds <= 0 {
@@ -333,8 +321,6 @@ func (t *Transcoder) probeVideo(path string) (*VideoFile, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, t.ffprobePath, args...)
-	// 在 Windows 上隐藏窗口
-	hideWindow(cmd)
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -845,9 +831,6 @@ func normalizeVideoStreamSelectors(args []string) []string {
 // executeFFmpeg 执行 FFmpeg 命令
 func (t *Transcoder) executeFFmpeg(task *TranscodeTask, args []string) error {
 	cmd := exec.CommandContext(t.ctx, t.ffmpegPath, args...)
-
-	// 在 Windows 上隐藏窗口
-	hideWindow(cmd)
 
 	// 保存当前命令引用，用于取消
 	t.currentCmdMu.Lock()

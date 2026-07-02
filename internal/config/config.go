@@ -113,7 +113,7 @@ func Default() *Config {
 		},
 		Rules: RulesConfig{
 			StreamerNameRegex: "-([^\\-]+)",
-			PathTemplate:      "{{.OutputDir}}\\{{.Streamer}}\\{{.Year}}\\{{.Month}}\\{{.Day}}",
+			PathTemplate:      "{{.OutputDir}}/{{.Streamer}}/{{.Year}}/{{.Month}}/{{.Day}}",
 		},
 		Covers: CoversConfig{
 			DefaultCover: "",

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -241,42 +239,7 @@ func (s *Server) handleSelectFolder(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// selectFolderDialog 使用 PowerShell 调用文件夹选择对话框
-func selectFolderDialog() (string, error) {
-	// 使用 -NoProfile 加速启动，-WindowStyle Hidden 隐藏窗口
-	psScript := `
-Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = '选择要转码的文件夹'
-$dialog.ShowNewFolderButton = $true
-# 使用隐藏窗口作为父窗口来确保对话框显示在最前面
-$form = New-Object System.Windows.Forms.Form
-$form.TopMost = $true
-$result = $dialog.ShowDialog($form)
-if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
-    Write-Host $dialog.SelectedPath
-}
-$form.Dispose()
-`
-	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psScript)
-
-	// 隐藏 PowerShell 窗口
-	hidePowerShellWindow(cmd)
-
-	output, err := cmd.Output()
-	if err != nil {
-		// 检查是否有 stderr 输出
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return "", fmt.Errorf("执行 PowerShell 失败: %w, stderr: %s", err, string(exitErr.Stderr))
-		}
-		return "", fmt.Errorf("执行 PowerShell 失败: %w", err)
-	}
-
-	result := strings.TrimSpace(string(output))
-	// 移除可能的 BOM 或其他不可见字符
-	result = strings.TrimPrefix(result, "\ufeff")
-	return result, nil
-}
+// selectFolderDialog 在 server_windows.go 和 server_linux.go 中实现
 
 // handleScanFolder 处理文件夹扫描请求
 func (s *Server) handleScanFolder(w http.ResponseWriter, r *http.Request) {

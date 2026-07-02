@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -290,25 +291,19 @@ func findCoverFile(folderPath, baseName string, fileMap map[string]os.DirEntry) 
 	return ""
 }
 
-// isFileLocked 检测文件是否被其他进程占用（Windows 实现）
-// 通过尝试以独占读写模式打开文件来检测占用状态
-// 如果返回 "sharing violation" 错误，表示文件正被其他进程使用
+// isFileLocked 检测文件是否被其他进程占用（Linux 实现）
+// 通过 lsof 命令检测文件是否有其他进程打开
 func isFileLocked(filePath string) bool {
-	// 尝试以独占模式打开文件
-	// os.O_RDWR: 读写模式
-	// os.O_EXCL: 配合其他标志使用，这里主要依赖 OpenFile 的行为
-	// 在 Windows 上，如果文件被其他进程以独占方式打开（如录制软件），
-	// 这个操作会失败并返回 sharing violation 错误
-	file, err := os.OpenFile(filePath, os.O_RDWR, 0)
+	// 使用 lsof 检查文件是否被占用
+	// lsof 返回0表示有进程打开了该文件
+	cmd := exec.Command("lsof", filePath)
+	output, err := cmd.Output()
 	if err != nil {
-		// 无法打开文件，可能是��占用或权限问题
-		// 为了安全起见，都视为被占用
-		return true
+		// lsof 返回非0表示没有进程占用该文件
+		return false
 	}
-
-	// 成功打开，关闭文件并返回未被占用
-	file.Close()
-	return false
+	// 如果有输出，说明有进程打开了该文件
+	return len(strings.TrimSpace(string(output))) > 0
 }
 
 // IsFileLocked 导出的文件占用检测函数，供其他包使用
